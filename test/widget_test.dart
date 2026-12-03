@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,10 +8,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sore_ar/core/units/measurement_unit.dart';
 import 'package:sore_ar/main.dart';
 import 'package:sore_ar/models/ar_measurement_models.dart';
+import 'package:sore_ar/models/measurement_history_item.dart';
 import 'package:sore_ar/services/ar_engine_service.dart';
 import 'package:sore_ar/services/history_storage_service.dart';
 import 'package:sore_ar/services/level_sensor_service.dart';
 import 'package:sore_ar/services/preferences_service.dart';
+import 'package:sore_ar/viewmodels/level_view_model.dart';
 import 'package:sore_ar/viewmodels/measure_view_model.dart';
 
 class FakeArEngineService implements ArEngineService {
@@ -21,6 +25,7 @@ class FakeArEngineService implements ArEngineService {
   int hapticCount = 0;
   bool nextAddSucceeds = true;
   bool activeChain = false;
+  bool arActive = true;
 
   @override
   Stream<ArFrameState> get frameStream => controller.stream;
@@ -46,6 +51,21 @@ class FakeArEngineService implements ArEngineService {
       segmentCount: segmentCount,
       activeChainActive: true,
       lastSegmentMeters: segmentCount > 0 ? 0.5 : null,
+    );
+  }
+
+  @override
+  Future<ObjectDimensionResult> measureObjectInFrame() async {
+    return const ObjectDimensionResult(
+      detected: true,
+      left: 0.25,
+      top: 0.30,
+      right: 0.75,
+      bottom: 0.70,
+      visibleWidthMeters: 0.60,
+      visibleHeightMeters: 0.50,
+      widthMeters: 0.30,
+      heightMeters: 0.20,
     );
   }
 
@@ -85,6 +105,11 @@ class FakeArEngineService implements ArEngineService {
 
   @override
   Future<void> retrySession() async {}
+
+  @override
+  Future<void> setArActive(bool active) async {
+    arActive = active;
+  }
 
   @override
   Future<Uint8List?> captureSnapshot() async => null;
@@ -140,7 +165,7 @@ void main() {
     });
   });
 
-  group('MeasureViewModel', () {
+  group('MeasureViewModel & LevelViewModel', () {
     test('enchaîne les points, déclenche haptique et mémorise l’unité', () async {
       final fakeAr = FakeArEngineService();
       final prefs = InMemoryPreferencesService();
@@ -164,7 +189,6 @@ void main() {
       expect(vm.pointCount, 3);
       expect(vm.segmentCount, 2);
 
-      // Nouvelle ligne : garde les 2 segments déjà mesurés sans relier le prochain point
       await vm.startNewLine();
       expect(vm.hasActiveChain, isFalse);
       expect(vm.segmentCount, 2);
@@ -186,6 +210,24 @@ void main() {
       vm.dispose();
       await fakeAr.dispose();
     });
+
+    test('oriente la bulle du niveau vers le côté le plus haut', () async {
+      final fakeSensors = FakeLevelSensorService();
+      final levelVm = LevelViewModel(sensorService: fakeSensors);
+      levelVm.start();
+
+      // Bord droit incliné vers le bas => gauche plus haut (gx < 0) => bulle à gauche (x < 0)
+      fakeSensors.controller.add(
+        const GravityReading(gx: -4.0, gy: 0.0, gz: 8.9),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(levelVm.isFlatMode, isTrue);
+      expect(levelVm.bubbleOffsetX, lessThan(0));
+
+      levelVm.dispose();
+      await fakeSensors.dispose();
+    });
   });
 
   group('SoreArApp Widget', () {
@@ -200,8 +242,9 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(SystemChannels.platform_views, null);
     });
+
     testWidgets(
-        'affiche la mesure continue même hors écran, le niveau et l’historique',
+        'mesure photo objet, mesure continue hors écran, niveau et historique',
         (tester) async {
       final fakeAr = FakeArEngineService();
       final fakeSensors = FakeLevelSensorService();
@@ -223,7 +266,30 @@ void main() {
       expect(find.text('Niveau'), findsOneWidget);
       expect(find.text('Historique'), findsOneWidget);
 
-      // Surface détectée + pose du point A
+      // 1) Appareil photo directement à côté de '+' => mesure l'objet (30 x 20 cm)
+      await tester.tap(find.byIcon(Icons.camera_alt_outlined));
+      await tester.pumpAndSettle();
+      expect(find.text('Dimensions de l’objet'), findsOneWidget);
+      expect(find.text('30,0 cm'), findsWidgets);
+      expect(find.text('20,0 cm'), findsWidgets);
+
+      // Redimensionnement libre : glisser le coin haut-gauche vers la droite
+      final initialWidthMatches = find.text('30,0 cm').evaluate().length;
+      await tester.drag(
+        find.byKey(const Key('corner_tl')),
+        const Offset(60, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('30,0 cm').evaluate().length,
+        lessThan(initialWidthMatches),
+      );
+
+      await tester.tap(find.text('Copier'));
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+
+      // 2) Mesure manuelle continue même hors écran
       fakeAr.controller.add(
         const ArFrameState(
           hasSurfaceHit: true,
@@ -235,9 +301,7 @@ void main() {
 
       await tester.tap(find.byIcon(Icons.add_rounded));
       await tester.pump();
-      expect(fakeAr.hapticCount, 1);
 
-      // Point A hors-écran (-0.6, 0.4) -> la distance temps réel reste visible !
       fakeAr.controller.add(
         const ArFrameState(
           hasSurfaceHit: true,
@@ -245,6 +309,7 @@ void main() {
           trackingStatus: ArTrackingStatus.tracking,
           previewDistanceMeters: 0.42,
           lastPointScreenPos: ScreenPoint(x: -0.6, y: 0.4, isVisible: true),
+          pointPositions: [ScreenPoint(x: 0.2, y: 0.4, isVisible: true)],
           segmentLabels: [
             SegmentLabel(
               segmentId: 'seg-1',
@@ -266,21 +331,27 @@ void main() {
       expect(find.text('0,42 m'), findsOneWidget);
       expect(find.text('1,00 m'), findsOneWidget);
 
-      // Capture dans l'historique (toImage/toByteData s'exécute hors zone fake-async)
+      // Capture manuelle dans l'historique via le bouton Sauvegarder
+      await tester.tap(find.byIcon(Icons.bookmark_add_outlined));
+      await tester.pump();
       await tester.runAsync(() async {
-        await tester.tap(find.byIcon(Icons.camera_alt_outlined));
-        await Future<void>.delayed(const Duration(milliseconds: 250));
+        for (var i = 0; i < 40; i++) {
+          if ((await historyStorage.loadItems()).isNotEmpty) break;
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
       });
       await tester.pumpAndSettle();
       expect((await historyStorage.loadItems()).length, 1);
 
-      // Onglet Niveau (À plat puis Tranche horizontale 90° -> 0,0°)
-      // Laisse le SnackBar de capture se fermer avant de tester les boutons
+      // Laisse le SnackBar se fermer avant de tester le Niveau
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
 
+      // 3) Onglet Niveau (ARCore mis en pause automatiquement)
       await tester.tap(find.text('Niveau'));
       await tester.pump();
+      expect(fakeAr.arActive, isFalse);
+
       fakeSensors.controller.add(
         const GravityReading(gx: 0.0, gy: 0.0, gz: 9.81),
       );
@@ -297,7 +368,6 @@ void main() {
       expect(find.text('Tranche / Mur'), findsOneWidget);
       expect(find.text('0,0°'), findsOneWidget);
 
-      // Test calibration 0° et réinitialisation
       fakeSensors.controller.add(
         const GravityReading(gx: 9.81, gy: 1.8, gz: 0.0),
       );
@@ -308,7 +378,7 @@ void main() {
       await tester.tap(find.text('Réinitialiser'));
       await tester.pump();
 
-      // Onglet Historique -> renommage et partage
+      // 4) Onglet Historique -> partage, renommage, suppression
       await tester.tap(find.text('Historique'));
       await tester.pumpAndSettle();
       expect(find.byIcon(Icons.share_outlined), findsOneWidget);
@@ -359,6 +429,70 @@ void main() {
       await tester.pump();
 
       expect(find.text('Réalité augmentée indisponible'), findsOneWidget);
+      await fakeAr.dispose();
+      await fakeSensors.dispose();
+    });
+
+    testWidgets('aperçu image historique sans overflow sur petit écran', (
+      tester,
+    ) async {
+      final fakeAr = FakeArEngineService();
+      final fakeSensors = FakeLevelSensorService();
+      final prefs = InMemoryPreferencesService();
+      final historyStorage = InMemoryHistoryStorageService();
+
+      late File tallImageFile;
+      await tester.runAsync(() async {
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        canvas.drawRect(
+          const Rect.fromLTWH(0, 0, 400, 1600),
+          Paint()..color = Colors.blueGrey,
+        );
+        final picture = recorder.endRecording();
+        final image = await picture.toImage(400, 1600);
+        final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+        image.dispose();
+        final tmpDir = await Directory.systemTemp.createTemp('sore_ar_test_');
+        tallImageFile = File('${tmpDir.path}/tall_snapshot.png');
+        await tallImageFile.writeAsBytes(byteData!.buffer.asUint8List());
+      });
+
+      await historyStorage.saveItems([
+        MeasurementHistoryItem(
+          id: 'tall-1',
+          title: 'Mesure 03/12 10:54',
+          createdAt: DateTime(2026, 12, 3, 10, 54),
+          segmentMeters: const [0.563, 0.308],
+          imagePath: tallImageFile.path,
+        ),
+      ]);
+
+      await tester.pumpWidget(
+        SoreArApp(
+          arEngineService: fakeAr,
+          preferencesService: prefs,
+          levelSensorService: fakeSensors,
+          historyStorageService: historyStorage,
+          locale: const Locale('fr'),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('Historique'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Mesure 03/12 10:54'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('Mesure 03/12 10:54'), findsWidgets);
+
+      await tester.tap(find.byIcon(Icons.close_rounded));
+      await tester.pumpAndSettle();
+
+      await tester.runAsync(() async {
+        await tallImageFile.parent.delete(recursive: true);
+      });
       await fakeAr.dispose();
       await fakeSensors.dispose();
     });

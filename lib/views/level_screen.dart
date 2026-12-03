@@ -6,10 +6,7 @@ import '../core/l10n/app_localizations.dart';
 import '../core/theme/app_theme.dart';
 import '../viewmodels/level_view_model.dart';
 
-/// Écran Niveau à bulle reconstruit (inspiré du niveau d'Apple Mesure) :
-/// - Mode À plat : alignement de 2 cercles + bulle 2D fluide,
-/// - Mode Tranche / Mur : horizon bicolore rotatif + repères horizontaux,
-/// - Calibration relative à 0° et passage au vert à 0,0°.
+/// Écran Niveau à bulle utilisant le vecteur de rotation matériel.
 class LevelScreen extends StatelessWidget {
   const LevelScreen({
     super.key,
@@ -54,8 +51,7 @@ class LevelScreen extends StatelessWidget {
             ? _formatDegrees(viewModel.activeAngleDegrees, isEnglish: isEnglish)
             : '--,-°';
 
-        return AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
+        return ColoredBox(
           color: isLevel
               ? AppTheme.accentEmerald.withValues(alpha: 0.16)
               : colorScheme.surface,
@@ -227,7 +223,7 @@ class _SpiritLevelPainter extends CustomPainter {
     final radius = math.min(size.width, size.height) / 2 - 8;
 
     if (!isFlatMode) {
-      // Mode Tranche / Mur : disque bicolore qui s'incline comme un horizon artificiel
+      // Mode Tranche / Mur : l'horizon suit fidèlement l'horizontale physique
       canvas.save();
       final clipPath = Path()
         ..addOval(Rect.fromCircle(center: center, radius: radius));
@@ -237,7 +233,7 @@ class _SpiritLevelPainter extends CustomPainter {
 
       canvas.save();
       canvas.translate(center.dx, center.dy);
-      canvas.rotate(-edgeAngleDegrees * math.pi / 180.0);
+      canvas.rotate(edgeAngleDegrees * math.pi / 180.0);
       canvas.drawRect(
         Rect.fromLTRB(-radius * 1.5, 0, radius * 1.5, radius * 1.5),
         Paint()..color = accentColor.withValues(alpha: isLevel ? 0.85 : 0.65),
@@ -252,7 +248,6 @@ class _SpiritLevelPainter extends CustomPainter {
       canvas.restore();
       canvas.restore();
 
-      // Repères horizontaux fixes gauche / droite
       final tickPaint = Paint()
         ..color = Colors.white
         ..strokeWidth = 3.0
@@ -279,7 +274,6 @@ class _SpiritLevelPainter extends CustomPainter {
       return;
     }
 
-    // Mode À plat : deux cercles concentriques + bulle 2D fluide
     canvas.drawCircle(
       center,
       radius,
@@ -308,7 +302,6 @@ class _SpiritLevelPainter extends CustomPainter {
       crossPaint,
     );
 
-    // Cercle cible central
     canvas.drawCircle(
       center,
       36,
@@ -318,7 +311,6 @@ class _SpiritLevelPainter extends CustomPainter {
         ..strokeWidth = 2.0,
     );
 
-    // Disque mobile de la bulle (s'aligne au centre à 0,0°)
     final maxTravel = radius - 38;
     final bx = center.dx + bubbleX * maxTravel;
     final by = center.dy + bubbleY * maxTravel;

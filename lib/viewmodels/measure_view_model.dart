@@ -7,7 +7,7 @@ import '../models/ar_measurement_models.dart';
 import '../services/ar_engine_service.dart';
 import '../services/preferences_service.dart';
 
-/// ViewModel MVVM pour l'écran de mesure AR (Fonctionnalité 1).
+/// ViewModel MVVM pour l'écran de mesure AR.
 class MeasureViewModel extends ChangeNotifier {
   MeasureViewModel({
     required this.arEngine,
@@ -79,8 +79,27 @@ class MeasureViewModel extends ChangeNotifier {
     }
   }
 
-  /// Termine la ligne courante pour démarrer une nouvelle mesure indépendante
-  /// tout en conservant les mesures déjà posées intactes.
+  /// Mesure automatiquement les dimensions d'un objet photographié.
+  Future<ObjectDimensionResult> measureObjectInFrame() async {
+    if (_isBusy || _frameState.trackingStatus.isErrorBlocking) {
+      return const ObjectDimensionResult(detected: false);
+    }
+    _isBusy = true;
+    notifyListeners();
+
+    try {
+      final result = await arEngine.measureObjectInFrame();
+      if (result.detected) {
+        await arEngine.triggerHapticFeedback();
+      }
+      return result;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Termine la ligne courante pour démarrer une nouvelle mesure indépendante.
   Future<void> startNewLine() async {
     if (_isBusy || !_hasActiveChain) return;
     _isBusy = true;
@@ -133,6 +152,8 @@ class MeasureViewModel extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  Future<void> setArActive(bool active) => arEngine.setArActive(active);
 
   Future<void> retrySession() => arEngine.retrySession();
 

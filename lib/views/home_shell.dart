@@ -9,6 +9,8 @@ import 'level_screen.dart';
 import 'measure_screen.dart';
 
 /// Coquille de navigation principale à 3 onglets : Mesurer, Niveau, Historique.
+/// Met en pause ARCore hors de l'onglet Mesurer et n'active le capteur Niveau
+/// que sur l'onglet Niveau pour éviter toute surchauffe ou conflit matériel.
 class HomeShell extends StatefulWidget {
   const HomeShell({
     super.key,
@@ -27,6 +29,20 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _selectedIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.measureViewModel.setArActive(true);
+    widget.levelViewModel.setActive(false);
+  }
+
+  void _onTabSelected(int index) {
+    if (_selectedIndex == index) return;
+    setState(() => _selectedIndex = index);
+    widget.measureViewModel.setArActive(index == 0);
+    widget.levelViewModel.setActive(index == 1);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -51,9 +67,7 @@ class _HomeShellState extends State<HomeShell> {
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _selectedIndex,
-        onDestinationSelected: (index) {
-          setState(() => _selectedIndex = index);
-        },
+        onDestinationSelected: _onTabSelected,
         destinations: [
           NavigationDestination(
             icon: const Icon(Icons.square_foot_outlined),

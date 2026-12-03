@@ -15,7 +15,9 @@ abstract class ArEngineService {
   Future<void> clearAll();
   Future<void> retrySession();
   Future<void> openAppSettings();
+  Future<void> setArActive(bool active);
   Future<Uint8List?> captureSnapshot();
+  Future<ObjectDimensionResult> measureObjectInFrame();
   Future<void> triggerHapticFeedback();
 }
 
@@ -119,6 +121,20 @@ class PlatformArEngineService implements ArEngineService {
   }
 
   @override
+  Future<void> setArActive(bool active) async {
+    try {
+      await _methodChannel.invokeMethod<void>(
+        'setArActive',
+        <String, Object?>{'active': active},
+      );
+    } on PlatformException {
+      // Ignoré.
+    } on MissingPluginException {
+      // Ignoré.
+    }
+  }
+
+  @override
   Future<Uint8List?> captureSnapshot() async {
     try {
       return await _methodChannel.invokeMethod<Uint8List>('captureSnapshot');
@@ -126,6 +142,19 @@ class PlatformArEngineService implements ArEngineService {
       return null;
     } on MissingPluginException {
       return null;
+    }
+  }
+
+  @override
+  Future<ObjectDimensionResult> measureObjectInFrame() async {
+    try {
+      final result = await _methodChannel
+          .invokeMethod<Map<Object?, Object?>>('measureObjectInFrame');
+      return ObjectDimensionResult.fromMap(result);
+    } on PlatformException {
+      return const ObjectDimensionResult(detected: false);
+    } on MissingPluginException {
+      return const ObjectDimensionResult(detected: false);
     }
   }
 

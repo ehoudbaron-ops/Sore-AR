@@ -25,8 +25,8 @@ class SnapshotCompositor {
       bgImage = await _decodeImage(rawCameraPng);
     }
 
-    final width = bgImage?.width.toDouble() ?? 1080.0;
-    final height = bgImage?.height.toDouble() ?? 1920.0;
+    final width = bgImage?.width.toDouble() ?? 720.0;
+    final height = bgImage?.height.toDouble() ?? 1280.0;
 
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, width, height));

@@ -88,6 +88,7 @@ class ArFrameState {
     this.previewDistanceMeters,
     this.lastPointScreenPos,
     this.segmentLabels = const [],
+    this.pointPositions = const [],
   });
 
   const ArFrameState.initial()
@@ -97,11 +98,13 @@ class ArFrameState {
         activeChainActive = false,
         previewDistanceMeters = null,
         lastPointScreenPos = null,
-        segmentLabels = const [];
+        segmentLabels = const [],
+        pointPositions = const [];
 
   factory ArFrameState.fromMap(Map<Object?, Object?> map) {
     final rawLastPoint = map['lastPointScreenPos'] as Map<Object?, Object?>?;
     final rawSegments = map['segmentLabels'] as List<Object?>? ?? const [];
+    final rawPoints = map['pointPositions'] as List<Object?>? ?? const [];
 
     return ArFrameState(
       hasSurfaceHit: (map['hasSurfaceHit'] as bool?) ?? false,
@@ -118,6 +121,10 @@ class ArFrameState {
           .whereType<Map<Object?, Object?>>()
           .map(SegmentLabel.fromMap)
           .toList(growable: false),
+      pointPositions: rawPoints
+          .whereType<Map<Object?, Object?>>()
+          .map(ScreenPoint.fromMap)
+          .toList(growable: false),
     );
   }
 
@@ -128,6 +135,7 @@ class ArFrameState {
   final double? previewDistanceMeters;
   final ScreenPoint? lastPointScreenPos;
   final List<SegmentLabel> segmentLabels;
+  final List<ScreenPoint> pointPositions;
 }
 
 /// Résultat retourné après la pose d'un point dans l'espace 3D.
@@ -158,4 +166,58 @@ class AddPointResult {
   final int segmentCount;
   final bool activeChainActive;
   final double? lastSegmentMeters;
+}
+
+/// Résultat de la détection automatique des dimensions d'un objet photographié.
+class ObjectDimensionResult {
+  const ObjectDimensionResult({
+    required this.detected,
+    this.imagePath,
+    this.left = 0.25,
+    this.top = 0.28,
+    this.right = 0.75,
+    this.bottom = 0.72,
+    this.visibleWidthMeters = 0.60,
+    this.visibleHeightMeters = 0.80,
+    this.widthMeters = 0.0,
+    this.heightMeters = 0.0,
+    this.distanceMeters = 0.70,
+    this.aspectRatio = 0.5625,
+    this.isEstimatedDistance = false,
+  });
+
+  factory ObjectDimensionResult.fromMap(Map<Object?, Object?>? map) {
+    if (map == null) return const ObjectDimensionResult(detected: false);
+    return ObjectDimensionResult(
+      detected: (map['detected'] as bool?) ?? false,
+      imagePath: map['imagePath'] as String?,
+      left: (map['left'] as num?)?.toDouble() ?? 0.25,
+      top: (map['top'] as num?)?.toDouble() ?? 0.28,
+      right: (map['right'] as num?)?.toDouble() ?? 0.75,
+      bottom: (map['bottom'] as num?)?.toDouble() ?? 0.72,
+      visibleWidthMeters:
+          (map['visibleWidthMeters'] as num?)?.toDouble() ?? 0.60,
+      visibleHeightMeters:
+          (map['visibleHeightMeters'] as num?)?.toDouble() ?? 0.80,
+      widthMeters: (map['widthMeters'] as num?)?.toDouble() ?? 0.0,
+      heightMeters: (map['heightMeters'] as num?)?.toDouble() ?? 0.0,
+      distanceMeters: (map['distanceMeters'] as num?)?.toDouble() ?? 0.70,
+      aspectRatio: (map['aspectRatio'] as num?)?.toDouble() ?? 0.5625,
+      isEstimatedDistance: (map['isEstimatedDistance'] as bool?) ?? false,
+    );
+  }
+
+  final bool detected;
+  final String? imagePath;
+  final double left;
+  final double top;
+  final double right;
+  final double bottom;
+  final double visibleWidthMeters;
+  final double visibleHeightMeters;
+  final double widthMeters;
+  final double heightMeters;
+  final double distanceMeters;
+  final double aspectRatio;
+  final bool isEstimatedDistance;
 }

@@ -52,7 +52,7 @@ class _SoreArAppState extends State<SoreArApp> {
 
     _levelViewModel = LevelViewModel(
       sensorService: widget.levelSensorService ?? PlatformLevelSensorService(),
-    )..start();
+    );
 
     _historyViewModel = HistoryViewModel(
       storage: widget.historyStorageService ?? LocalHistoryStorageService(),

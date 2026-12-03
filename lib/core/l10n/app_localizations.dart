@@ -98,6 +98,21 @@ class AppLocalizations {
   String get waitSurfaceHint => _isEnglish
       ? 'Move your phone slightly so AR finishes initializing.'
       : 'Déplacez légèrement le téléphone pour finaliser la détection AR.';
+  String get photoMeasureTooltip => _isEnglish
+      ? 'Snap object to measure dimensions'
+      : 'Photographier un objet pour le mesurer';
+  String get detectedObjectTitle =>
+      _isEnglish ? 'Detected Object Dimensions' : 'Dimensions de l’objet';
+  String get widthLabel => _isEnglish ? 'Width' : 'Largeur';
+  String get heightLabel => _isEnglish ? 'Height' : 'Hauteur';
+  String get diagonalLabel => _isEnglish ? 'Diagonal' : 'Diagonale';
+  String get copyDimensionsButton =>
+      _isEnglish ? 'Copy' : 'Copier';
+  String get saveToHistoryButton =>
+      _isEnglish ? 'Save' : 'Enregistrer';
+  String get noObjectDetectedToast => _isEnglish
+      ? 'Aim closely at the object and move slowly before snapping.'
+      : 'Cadrez bien l’objet et bougez légèrement avant la photo.';
 
   // Historique, capture, copie et partage
   String get historyEmptyTitle => _isEnglish

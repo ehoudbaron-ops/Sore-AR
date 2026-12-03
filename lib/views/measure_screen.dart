@@ -4,9 +4,11 @@ import 'package:material_ui/material_ui.dart';
 import '../core/l10n/app_localizations.dart';
 import '../core/theme/app_theme.dart';
 import '../core/units/measurement_unit.dart';
+import '../models/ar_measurement_models.dart';
 import '../viewmodels/history_view_model.dart';
 import '../viewmodels/measure_view_model.dart';
 import 'widgets/ar_camera_view.dart';
+import 'photo_measure_page.dart';
 import 'widgets/reticle_overlay.dart';
 import 'widgets/tracking_banner.dart';
 
@@ -90,19 +92,30 @@ class MeasureScreen extends StatelessWidget {
                   const SizedBox(height: 12),
                   TrackingHelpBanner(frameState: frameState),
                   const Spacer(),
+
+                  // Pastille flottante pour terminer la ligne en cours sans couper les précédentes
+                  if (viewModel.hasActiveChain) ...[
+                    FilledButton.tonalIcon(
+                      onPressed: viewModel.isBusy ? null : viewModel.startNewLine,
+                      icon: const Icon(Icons.check_rounded, size: 18),
+                      label: Text(l10n.newLineTooltip),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+
                   _BottomControlsBar(
                     canUndo: viewModel.hasAnyPoint,
                     canClear: viewModel.hasAnyPoint,
                     arReady: arReady,
                     isBusy: viewModel.isBusy,
-                    canNewLine: viewModel.hasActiveChain && !viewModel.isBusy,
-                    canCapture: frameState.segmentLabels.isNotEmpty,
+                    canSaveManual: frameState.segmentLabels.isNotEmpty,
                     onUndo: viewModel.undoLastPoint,
                     onAddPoint: () => _handleAddPoint(context, l10n),
-                    onNewLine: viewModel.startNewLine,
                     onClearAll: viewModel.clearAll,
-                    onCapturePressed: () =>
-                        _handleCapture(context, l10n, isEnglish),
+                    onPhotoMeasurePressed: () =>
+                        _handlePhotoObjectMeasure(context, l10n, isEnglish),
+                    onSaveManualPressed: () =>
+                        _handleSaveManual(context, l10n, isEnglish),
                   ),
                   const SizedBox(height: 16),
                 ],
@@ -132,13 +145,89 @@ class MeasureScreen extends StatelessWidget {
     }
   }
 
-  Future<void> _handleCapture(
+  /// Bouton Appareil photo directement à côté de `+` :
+  /// photographie l'objet centré et affiche ses dimensions ajustables (L x H).
+  Future<void> _handlePhotoObjectMeasure(
     BuildContext context,
     AppLocalizations l10n,
     bool isEnglish,
   ) async {
-    final segments = viewModel.frameState.segmentLabels;
-    if (segments.isEmpty) {
+    if (viewModel.isBusy) return;
+    final objResult = await viewModel.measureObjectInFrame();
+    if (!context.mounted) return;
+
+    if (!objResult.detected) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(l10n.noObjectDetectedToast),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      return;
+    }
+
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => PhotoMeasurePage(
+          result: objResult,
+          unit: viewModel.unit,
+          isEnglish: isEnglish,
+          onCopied: (summary) {
+            if (!context.mounted) return;
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  content: Text(l10n.copiedValueToast(summary)),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+          },
+          onSave: (wMeters, hMeters, left, top, right, bottom, rawBytes) async {
+            final segments = <SegmentLabel>[
+              SegmentLabel(
+                segmentId: 'obj-w',
+                distanceMeters: wMeters,
+                midpoint: ScreenPoint(x: (left + right) / 2, y: top),
+              ),
+              SegmentLabel(
+                segmentId: 'obj-h',
+                distanceMeters: hMeters,
+                midpoint: ScreenPoint(x: right, y: (top + bottom) / 2),
+              ),
+            ];
+            await historyViewModel.saveCapture(
+              rawCameraPng: rawBytes,
+              segments: segments,
+              unit: viewModel.unit,
+              isEnglish: isEnglish,
+              defaultTitlePrefix: l10n.historyDefaultPrefix,
+            );
+            if (!context.mounted) return;
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  content: Text(l10n.historySavedToast),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleSaveManual(
+    BuildContext context,
+    AppLocalizations l10n,
+    bool isEnglish,
+  ) async {
+    final existingSegments = viewModel.frameState.segmentLabels;
+    if (existingSegments.isEmpty) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
@@ -153,7 +242,7 @@ class MeasureScreen extends StatelessWidget {
     final rawPng = await viewModel.captureSnapshot();
     await historyViewModel.saveCapture(
       rawCameraPng: rawPng,
-      segments: segments,
+      segments: existingSegments,
       unit: viewModel.unit,
       isEnglish: isEnglish,
       defaultTitlePrefix: l10n.historyDefaultPrefix,
@@ -193,33 +282,40 @@ class _TopHudBar extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.60),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  isLidar ? Icons.radar : Icons.grid_on,
-                  size: 14,
-                  color: isLidar ? AppTheme.accentEmerald : Colors.white70,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  isLidar ? l10n.lidarActiveBadge : l10n.planeModeBadge,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.60),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    isLidar ? Icons.radar : Icons.grid_on,
+                    size: 14,
+                    color: isLidar ? AppTheme.accentEmerald : Colors.white70,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      isLidar ? l10n.lidarActiveBadge : l10n.planeModeBadge,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
+          const SizedBox(width: 8),
 
           Semantics(
             label: l10n.unitSelectorLabel,
@@ -286,26 +382,24 @@ class _BottomControlsBar extends StatelessWidget {
     required this.canClear,
     required this.arReady,
     required this.isBusy,
-    required this.canNewLine,
-    required this.canCapture,
+    required this.canSaveManual,
     required this.onUndo,
     required this.onAddPoint,
-    required this.onNewLine,
     required this.onClearAll,
-    required this.onCapturePressed,
+    required this.onPhotoMeasurePressed,
+    required this.onSaveManualPressed,
   });
 
   final bool canUndo;
   final bool canClear;
   final bool arReady;
   final bool isBusy;
-  final bool canNewLine;
-  final bool canCapture;
+  final bool canSaveManual;
   final VoidCallback onUndo;
   final VoidCallback onAddPoint;
-  final VoidCallback onNewLine;
   final VoidCallback onClearAll;
-  final VoidCallback onCapturePressed;
+  final VoidCallback onPhotoMeasurePressed;
+  final VoidCallback onSaveManualPressed;
 
   @override
   Widget build(BuildContext context) {
@@ -313,8 +407,14 @@ class _BottomControlsBar extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minWidth: (MediaQuery.sizeOf(context).width - 28).clamp(0.0, 600.0),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         children: [
           _CircleActionButton(
             icon: Icons.undo_rounded,
@@ -367,19 +467,23 @@ class _BottomControlsBar extends StatelessWidget {
               ),
             ),
           ),
-          _CircleActionButton(
-            icon: Icons.check_rounded,
-            tooltip: l10n.newLineTooltip,
-            enabled: canNewLine,
-            onPressed: onNewLine,
-          ),
+          // Petit appareil photo directement à côté du '+' : mesure un objet en photo
           _CircleActionButton(
             icon: Icons.camera_alt_outlined,
-            tooltip: l10n.captureTooltip,
-            enabled: canCapture,
-            onPressed: onCapturePressed,
+            tooltip: l10n.photoMeasureTooltip,
+            enabled: !isBusy,
+            onPressed: onPhotoMeasurePressed,
           ),
-        ],
+          // Enregistrement manuel dans l'historique
+          _CircleActionButton(
+            icon: Icons.bookmark_add_outlined,
+            tooltip: l10n.captureTooltip,
+            enabled: canSaveManual && !isBusy,
+            onPressed: onSaveManualPressed,
+          ),
+          ],
+          ),
+        ),
       ),
     );
   }

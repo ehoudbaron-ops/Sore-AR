@@ -9,9 +9,9 @@ import '../../core/units/measurement_unit.dart';
 import '../../models/ar_measurement_models.dart';
 
 /// Calque 2D superposé à la caméra :
-/// - réticule central réactif à la détection de surface,
-/// - ligne en pointillés temps réel entre le dernier point posé et le réticule
-///   (continue même lorsque le point A sort du champ de la caméra),
+/// - repères circulaires sur chaque point 3D fixé,
+/// - réticule central réactif,
+/// - ligne en pointillés temps réel (continue même quand le point A est hors-écran),
 /// - étiquettes flottantes de distance avec appui long pour copier la valeur.
 class ReticleOverlay extends StatelessWidget {
   const ReticleOverlay({
@@ -48,6 +48,11 @@ class ReticleOverlay extends StatelessWidget {
         final clippedStart = rawLastOffset != null
             ? _clipSegmentStartToViewport(rawLastOffset, center, width, height)
             : null;
+        final isLastPointOffscreen = rawLastOffset != null &&
+            (rawLastOffset.dx < 0 ||
+                rawLastOffset.dx > width ||
+                rawLastOffset.dy < 0 ||
+                rawLastOffset.dy > height);
 
         final previewLabelOffset = showPreview
             ? (clippedStart != null
@@ -63,6 +68,17 @@ class ReticleOverlay extends StatelessWidget {
         return Stack(
           fit: StackFit.expand,
           children: [
+            // Repères nets sur tous les points 3D visibles
+            for (final pt in frameState.pointPositions)
+              if (pt.isVisible)
+                Positioned(
+                  left: pt.x * width - 8,
+                  top: pt.y * height - 8,
+                  child: const IgnorePointer(
+                    child: _AnchorPointMarker(),
+                  ),
+                ),
+
             // Ligne en pointillés entre le dernier point et le réticule central
             if (clippedStart != null)
               IgnorePointer(
@@ -72,6 +88,16 @@ class ReticleOverlay extends StatelessWidget {
                     end: center,
                     color: AppTheme.accentAmber,
                   ),
+                ),
+              ),
+
+            // Indicateur de bord quand le point A est ancré hors-écran
+            if (clippedStart != null && isLastPointOffscreen)
+              Positioned(
+                left: clippedStart.dx.clamp(10.0, math.max(10.0, width - 10.0)) - 7,
+                top: clippedStart.dy.clamp(10.0, math.max(10.0, height - 10.0)) - 7,
+                child: const IgnorePointer(
+                  child: _OffscreenAnchorBadge(),
                 ),
               ),
 
@@ -137,9 +163,6 @@ class ReticleOverlay extends StatelessWidget {
     onCopyValue?.call(formattedValue);
   }
 
-  /// Ramène un point de départ hors-écran sur le bord du viewport
-  /// le long du segment [start -> center], afin de conserver la ligne pointillée
-  /// quand l'utilisateur s'éloigne du point A vers le point B.
   Offset _clipSegmentStartToViewport(
     Offset start,
     Offset center,
@@ -171,6 +194,46 @@ class ReticleOverlay extends StatelessWidget {
     }
 
     return Offset(center.dx + dx * tMin, center.dy + dy * tMin);
+  }
+}
+
+class _AnchorPointMarker extends StatelessWidget {
+  const _AnchorPointMarker();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 16,
+      height: 16,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: AppTheme.accentAmber,
+        border: Border.all(color: Colors.white, width: 2.2),
+        boxShadow: const [
+          BoxShadow(color: Colors.black54, blurRadius: 4),
+        ],
+      ),
+    );
+  }
+}
+
+class _OffscreenAnchorBadge extends StatelessWidget {
+  const _OffscreenAnchorBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 14,
+      height: 14,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: Colors.white,
+        border: Border.all(color: AppTheme.accentAmber, width: 3),
+        boxShadow: const [
+          BoxShadow(color: Colors.black54, blurRadius: 4),
+        ],
+      ),
+    );
   }
 }
 

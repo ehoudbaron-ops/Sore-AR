@@ -51,6 +51,21 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    "measureObjectInFrame" -> {
+                        val arView = activeArView
+                        if (arView == null) {
+                            result.success(mapOf("detected" to false))
+                        } else {
+                            arView.measureObjectInFrame { response ->
+                                result.success(response)
+                            }
+                        }
+                    }
+                    "setArActive" -> {
+                        val active = call.argument<Boolean>("active") ?: true
+                        activeArView?.setArActive(active)
+                        result.success(null)
+                    }
                     "undoLastPoint" -> result.success(
                         activeArView?.undoLastPoint()
                             ?: mapOf("placed" to false, "pointCount" to 0, "segmentCount" to 0)
@@ -191,18 +206,23 @@ private class LevelSensorHandler(context: Context) :
     private val sensorManager =
         context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
 
-    // Utilise l'accéléromètre matériel directement (plus fiable que le capteur virtuel
-    // TYPE_GRAVITY sur certains chipsets MediaTek lorsque ARCore tourne en parallèle).
-    private val tiltSensor: Sensor? =
-        sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-            ?: sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
+    // Utilise TYPE_GAME_ROTATION_VECTOR (fusion gyroscope + accéléromètre sans dérive magnétique)
+    // pour une inclinaison stable au dixième de degré sans tremblement.
+    private val rotationSensor: Sensor? =
+        sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+    private val fallbackSensor: Sensor? =
+        sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
+            ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+
+    private val activeSensor: Sensor? = rotationSensor ?: fallbackSensor
+    private val rotationMatrix = FloatArray(9)
 
     private var sink: EventChannel.EventSink? = null
     private var isListening = false
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
         sink = events
-        if (tiltSensor == null) {
+        if (activeSensor == null) {
             events?.error("NO_SENSOR", "Capteur d'inclinaison indisponible", null)
             return
         }
@@ -215,11 +235,11 @@ private class LevelSensorHandler(context: Context) :
     }
 
     fun resume() {
-        if (sink != null && !isListening && tiltSensor != null) {
+        if (sink != null && !isListening && activeSensor != null) {
             isListening = sensorManager.registerListener(
                 this,
-                tiltSensor,
-                SensorManager.SENSOR_DELAY_GAME
+                activeSensor,
+                SensorManager.SENSOR_DELAY_UI
             )
         }
     }
@@ -232,10 +252,23 @@ private class LevelSensorHandler(context: Context) :
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
-        if (event == null || event.values.size < 3) return
-        val gx = event.values[0].toDouble()
-        val gy = event.values[1].toDouble()
-        val gz = event.values[2].toDouble()
+        if (event == null) return
+        val gx: Double
+        val gy: Double
+        val gz: Double
+
+        if (event.sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR) {
+            SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+            gx = rotationMatrix[6].toDouble()
+            gy = rotationMatrix[7].toDouble()
+            gz = rotationMatrix[8].toDouble()
+        } else {
+            if (event.values.size < 3) return
+            gx = event.values[0].toDouble()
+            gy = event.values[1].toDouble()
+            gz = event.values[2].toDouble()
+        }
+
         if (!gx.isFinite() || !gy.isFinite() || !gz.isFinite()) return
         sink?.success(
             mapOf(

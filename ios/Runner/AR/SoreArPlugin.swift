@@ -100,6 +100,19 @@ final class SoreArPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
             result(activeArView?.undoLastPoint() ?? ["placed": false, "pointCount": 0, "segmentCount": 0])
         case "startNewLine":
             result(activeArView?.startNewLine() ?? ["placed": false, "pointCount": 0, "segmentCount": 0])
+        case "setArActive":
+            let args = call.arguments as? [String: Any]
+            let active = args?["active"] as? Bool ?? true
+            activeArView?.setArActive(active)
+            result(nil)
+        case "measureObjectInFrame":
+            guard let activeArView else {
+                result(["detected": false])
+                return
+            }
+            activeArView.measureObjectInFrame { payload in
+                result(payload)
+            }
         case "clearAll":
             activeArView?.clearAll()
             result(nil)

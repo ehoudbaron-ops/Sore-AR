@@ -139,31 +139,47 @@ class CameraBackgroundRenderer {
 }
 
 /**
- * Rendu OpenGL ES 2.0 des points 3D ancrés et des segments de mesure
+ * Rendu OpenGL ES 2.0 des points 3D ancrés (cercles lissés) et des segments de mesure
  * avec buffers réutilisés (zéro allocation par frame).
  */
 class Measurement3DRenderer {
-    private var program = 0
-    private var positionAttrib = 0
-    private var mvpUniform = 0
-    private var colorUniform = 0
+    private var lineProgram = 0
+    private var linePosAttrib = 0
+    private var lineMvpUniform = 0
+    private var lineColorUniform = 0
+
+    private var pointProgram = 0
+    private var pointPosAttrib = 0
+    private var pointMvpUniform = 0
+    private var pointColorUniform = 0
     private var pointSizeUniform = 0
 
     private var pointBuffer: FloatBuffer = allocateFloatBuffer(MAX_INITIAL_FLOATS)
     private var lineBuffer: FloatBuffer = allocateFloatBuffer(MAX_INITIAL_FLOATS)
 
     fun createOnGlThread() {
-        val vertexShader = compileShader(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER)
-        val fragmentShader = compileShader(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER)
-        program = GLES20.glCreateProgram().also {
-            GLES20.glAttachShader(it, vertexShader)
-            GLES20.glAttachShader(it, fragmentShader)
+        val lineVs = compileShader(GLES20.GL_VERTEX_SHADER, LINE_VERTEX_SHADER)
+        val lineFs = compileShader(GLES20.GL_FRAGMENT_SHADER, LINE_FRAGMENT_SHADER)
+        lineProgram = GLES20.glCreateProgram().also {
+            GLES20.glAttachShader(it, lineVs)
+            GLES20.glAttachShader(it, lineFs)
             GLES20.glLinkProgram(it)
         }
-        positionAttrib = GLES20.glGetAttribLocation(program, "a_Position")
-        mvpUniform = GLES20.glGetUniformLocation(program, "u_MvpMatrix")
-        colorUniform = GLES20.glGetUniformLocation(program, "u_Color")
-        pointSizeUniform = GLES20.glGetUniformLocation(program, "u_PointSize")
+        linePosAttrib = GLES20.glGetAttribLocation(lineProgram, "a_Position")
+        lineMvpUniform = GLES20.glGetUniformLocation(lineProgram, "u_MvpMatrix")
+        lineColorUniform = GLES20.glGetUniformLocation(lineProgram, "u_Color")
+
+        val pointVs = compileShader(GLES20.GL_VERTEX_SHADER, POINT_VERTEX_SHADER)
+        val pointFs = compileShader(GLES20.GL_FRAGMENT_SHADER, POINT_FRAGMENT_SHADER)
+        pointProgram = GLES20.glCreateProgram().also {
+            GLES20.glAttachShader(it, pointVs)
+            GLES20.glAttachShader(it, pointFs)
+            GLES20.glLinkProgram(it)
+        }
+        pointPosAttrib = GLES20.glGetAttribLocation(pointProgram, "a_Position")
+        pointMvpUniform = GLES20.glGetUniformLocation(pointProgram, "u_MvpMatrix")
+        pointColorUniform = GLES20.glGetUniformLocation(pointProgram, "u_Color")
+        pointSizeUniform = GLES20.glGetUniformLocation(pointProgram, "u_PointSize")
     }
 
     fun drawPointsAndLines(
@@ -174,8 +190,8 @@ class Measurement3DRenderer {
         if (pointCoords.isEmpty() && lineCoords.isEmpty()) return
 
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
-        GLES20.glUseProgram(program)
-        GLES20.glUniformMatrix4fv(mvpUniform, 1, false, vpMatrix, 0)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
         if (lineCoords.isNotEmpty()) {
             if (lineBuffer.capacity() < lineCoords.size) {
@@ -185,13 +201,14 @@ class Measurement3DRenderer {
             lineBuffer.put(lineCoords)
             lineBuffer.position(0)
 
+            GLES20.glUseProgram(lineProgram)
+            GLES20.glUniformMatrix4fv(lineMvpUniform, 1, false, vpMatrix, 0)
             GLES20.glLineWidth(8.0f)
-            GLES20.glUniform4f(colorUniform, 1.0f, 1.0f, 1.0f, 0.96f)
-            GLES20.glUniform1f(pointSizeUniform, 1.0f)
-            GLES20.glVertexAttribPointer(positionAttrib, 3, GLES20.GL_FLOAT, false, 0, lineBuffer)
-            GLES20.glEnableVertexAttribArray(positionAttrib)
+            GLES20.glUniform4f(lineColorUniform, 1.0f, 1.0f, 1.0f, 0.96f)
+            GLES20.glVertexAttribPointer(linePosAttrib, 3, GLES20.GL_FLOAT, false, 0, lineBuffer)
+            GLES20.glEnableVertexAttribArray(linePosAttrib)
             GLES20.glDrawArrays(GLES20.GL_LINES, 0, lineCoords.size / 3)
-            GLES20.glDisableVertexAttribArray(positionAttrib)
+            GLES20.glDisableVertexAttribArray(linePosAttrib)
         }
 
         if (pointCoords.isNotEmpty()) {
@@ -202,14 +219,17 @@ class Measurement3DRenderer {
             pointBuffer.put(pointCoords)
             pointBuffer.position(0)
 
-            GLES20.glUniform4f(colorUniform, 1.0f, 0.70f, 0.0f, 1.0f)
-            GLES20.glUniform1f(pointSizeUniform, 28.0f)
-            GLES20.glVertexAttribPointer(positionAttrib, 3, GLES20.GL_FLOAT, false, 0, pointBuffer)
-            GLES20.glEnableVertexAttribArray(positionAttrib)
+            GLES20.glUseProgram(pointProgram)
+            GLES20.glUniformMatrix4fv(pointMvpUniform, 1, false, vpMatrix, 0)
+            GLES20.glUniform4f(pointColorUniform, 1.0f, 0.70f, 0.0f, 1.0f)
+            GLES20.glUniform1f(pointSizeUniform, 32.0f)
+            GLES20.glVertexAttribPointer(pointPosAttrib, 3, GLES20.GL_FLOAT, false, 0, pointBuffer)
+            GLES20.glEnableVertexAttribArray(pointPosAttrib)
             GLES20.glDrawArrays(GLES20.GL_POINTS, 0, pointCoords.size / 3)
-            GLES20.glDisableVertexAttribArray(positionAttrib)
+            GLES20.glDisableVertexAttribArray(pointPosAttrib)
         }
 
+        GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
     }
 
@@ -221,7 +241,23 @@ class Measurement3DRenderer {
                 .order(ByteOrder.nativeOrder())
                 .asFloatBuffer()
 
-        private const val VERTEX_SHADER = """
+        private const val LINE_VERTEX_SHADER = """
+            uniform mat4 u_MvpMatrix;
+            attribute vec4 a_Position;
+            void main() {
+                gl_Position = u_MvpMatrix * a_Position;
+            }
+        """
+
+        private const val LINE_FRAGMENT_SHADER = """
+            precision mediump float;
+            uniform vec4 u_Color;
+            void main() {
+                gl_FragColor = u_Color;
+            }
+        """
+
+        private const val POINT_VERTEX_SHADER = """
             uniform mat4 u_MvpMatrix;
             uniform float u_PointSize;
             attribute vec4 a_Position;
@@ -231,11 +267,18 @@ class Measurement3DRenderer {
             }
         """
 
-        private const val FRAGMENT_SHADER = """
+        private const val POINT_FRAGMENT_SHADER = """
             precision mediump float;
             uniform vec4 u_Color;
             void main() {
-                gl_FragColor = u_Color;
+                vec2 coord = gl_PointCoord - vec2(0.5);
+                float dist = length(coord);
+                if (dist > 0.5) discard;
+                if (dist > 0.36) {
+                    gl_FragColor = vec4(1.0, 1.0, 1.0, 1.0);
+                } else {
+                    gl_FragColor = u_Color;
+                }
             }
         """
     }

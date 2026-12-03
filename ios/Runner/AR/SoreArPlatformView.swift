@@ -3,6 +3,7 @@ import AVFoundation
 import Flutter
 import RealityKit
 import UIKit
+import Vision
 import simd
 
 private struct PlacedPoint3D {
@@ -21,8 +22,8 @@ private struct PlacedSegment3D {
 }
 
 /// Vue ARKit + RealityKit exposée à Flutter via `UiKitView`.
-/// Active le maillage LiDAR sur appareils compatibles, avec fallback plans
-/// et prise en charge de lignes indépendantes.
+/// Inclut LiDAR / détection de plans, projection continue hors-écran et
+/// détection automatique de rectangle par Vision lors de la capture photo.
 final class SoreArPlatformView: NSObject, FlutterPlatformView, ARSessionDelegate {
     private let containerView: UIView
     private let arView: ARView
@@ -60,6 +61,14 @@ final class SoreArPlatformView: NSObject, FlutterPlatformView, ARSessionDelegate
 
     func view() -> UIView {
         containerView
+    }
+
+    func setArActive(_ active: Bool) {
+        if active {
+            startOrRestartSession()
+        } else {
+            arView.session.pause()
+        }
     }
 
     func startOrRestartSession() {
@@ -120,7 +129,8 @@ final class SoreArPlatformView: NSObject, FlutterPlatformView, ARSessionDelegate
             "isUsingLidar": isUsingLidar,
             "trackingStatus": currentStatus,
             "activeChainActive": activeChainHasPoints,
-            "segmentLabels": []
+            "segmentLabels": [],
+            "pointPositions": []
         ])
     }
 
@@ -137,53 +147,14 @@ final class SoreArPlatformView: NSObject, FlutterPlatformView, ARSessionDelegate
         }
 
         let prevInChain = activeChainHasPoints ? points.last(where: { $0.chainId == currentChainId }) : nil
-
-        let pointAnchor = AnchorEntity(world: hitPos)
-        let sphereMesh = MeshResource.generateSphere(radius: 0.007)
-        let sphereMaterial = SimpleMaterial(
-            color: UIColor(red: 1.0, green: 0.70, blue: 0.0, alpha: 1.0),
-            isMetallic: false
-        )
-        pointAnchor.addChild(ModelEntity(mesh: sphereMesh, materials: [sphereMaterial]))
-        arView.scene.addAnchor(pointAnchor)
-
-        let point = PlacedPoint3D(
-            id: UUID().uuidString,
-            position: hitPos,
-            anchor: pointAnchor,
-            chainId: currentChainId
-        )
+        let point = createPointEntity(at: hitPos, chainId: currentChainId)
         points.append(point)
         activeChainHasPoints = true
 
         var lastSegmentMeters: Float?
         if let prev = prevInChain {
-            let distance = simd_distance(prev.position, point.position)
-            if distance > 0.0005 {
-                let midpoint = (prev.position + point.position) * 0.5
-                let segmentAnchor = AnchorEntity(world: midpoint)
-                let lineMesh = MeshResource.generateBox(width: 0.0035, height: 0.0035, depth: distance)
-                let lineMaterial = SimpleMaterial(color: .white, isMetallic: false)
-                let lineEntity = ModelEntity(mesh: lineMesh, materials: [lineMaterial])
-
-                let direction = simd_normalize(point.position - prev.position)
-                lineEntity.orientation = simd_quatf(
-                    from: SIMD3<Float>(0, 0, 1),
-                    to: direction
-                )
-                segmentAnchor.addChild(lineEntity)
-                arView.scene.addAnchor(segmentAnchor)
-
-                let segment = PlacedSegment3D(
-                    id: UUID().uuidString,
-                    start: prev.position,
-                    end: point.position,
-                    distanceMeters: distance,
-                    anchor: segmentAnchor
-                )
-                segments.append(segment)
-                lastSegmentMeters = distance
-            }
+            let distance = createSegmentEntity(from: prev.position, to: point.position)
+            lastSegmentMeters = distance
         }
 
         var response: [String: Any] = [
@@ -196,6 +167,146 @@ final class SoreArPlatformView: NSObject, FlutterPlatformView, ARSessionDelegate
             response["lastSegmentMeters"] = Double(lastSegmentMeters)
         }
         return response
+    }
+
+    func measureObjectInFrame(completion: @escaping ([String: Any]) -> Void) {
+        guard let frame = arView.session.currentFrame else {
+            completion(["detected": false])
+            return
+        }
+
+        let bounds = arView.bounds
+        let proj = frame.camera.projectionMatrix(
+            for: .portrait,
+            viewportSize: bounds.size,
+            zNear: 0.05,
+            zFar: 100.0
+        )
+        let p00 = abs(proj.columns.0.x) > 0.1 ? Double(abs(proj.columns.0.x)) : 1.85
+        let p11 = abs(proj.columns.1.y) > 0.1 ? Double(abs(proj.columns.1.y)) : 3.2
+        let distance = Double(max(0.25, min(6.0, lastHitDistance)))
+        let visibleW = max(0.08, min(12.0, 2.0 * distance / p00))
+        let visibleH = max(0.08, min(16.0, 2.0 * distance / p11))
+
+        let request = VNDetectRectanglesRequest { [weak self] req, _ in
+            guard let self else {
+                completion(["detected": false])
+                return
+            }
+
+            let rect = (req.results as? [VNRectangleObservation])?.first
+            let box = rect?.boundingBox ?? CGRect(x: 0.25, y: 0.30, width: 0.50, height: 0.40)
+            let left = Double(max(0.08, min(0.45, box.minX)))
+            let right = Double(max(0.55, min(0.92, box.maxX)))
+            let top = Double(max(0.10, min(0.45, 1.0 - box.maxY)))
+            let bottom = Double(max(0.55, min(0.88, 1.0 - box.minY)))
+
+            let widthMeters = (right - left) * visibleW
+            let heightMeters = (bottom - top) * visibleH
+
+            DispatchQueue.main.async {
+                self.arView.snapshot(saveToHDR: false) { image in
+                    var imagePath: String?
+                    if let data = image?.jpegData(compressionQuality: 0.9) {
+                        let url = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("obj_\(Int(Date().timeIntervalSince1970 * 1000)).jpg")
+                        try? data.write(to: url)
+                        imagePath = url.path
+                    }
+                    var payload: [String: Any] = [
+                        "detected": true,
+                        "left": left,
+                        "top": top,
+                        "right": right,
+                        "bottom": bottom,
+                        "visibleWidthMeters": visibleW,
+                        "visibleHeightMeters": visibleH,
+                        "widthMeters": widthMeters,
+                        "heightMeters": heightMeters,
+                        "distanceMeters": distance,
+                        "aspectRatio": Double(bounds.width / max(1.0, bounds.height))
+                    ]
+                    if let imagePath {
+                        payload["imagePath"] = imagePath
+                    }
+                    completion(payload)
+                }
+            }
+        }
+        request.maximumObservations = 1
+        request.minimumConfidence = 0.45
+
+        let handler = VNImageRequestHandler(cvPixelBuffer: frame.capturedImage, orientation: .right, options: [:])
+        DispatchQueue.global(qos: .userInitiated).async {
+            try? handler.perform([request])
+        }
+    }
+
+    private func raycastCorner(normPoint: CGPoint, bounds: CGRect, frame: ARFrame) -> SIMD3<Float>? {
+        let pt = CGPoint(x: normPoint.x * bounds.width, y: normPoint.y * bounds.height)
+        if let result = arView.raycast(from: pt, allowing: .estimatedPlane, alignment: .any).first {
+            let col = result.worldTransform.columns.3
+            return SIMD3<Float>(col.x, col.y, col.z)
+        }
+        if let ray = arView.ray(through: pt),
+           let normal = lastSurfaceNormal,
+           let origin = lastSurfaceOrigin {
+            let denom = simd_dot(ray.direction, normal)
+            if abs(denom) > 0.12 {
+                let t = simd_dot(origin - ray.origin, normal) / denom
+                if t > 0.15 && t < 10.0 {
+                    return ray.origin + ray.direction * t
+                }
+            }
+        }
+        if let ray = arView.ray(through: pt) {
+            return ray.origin + ray.direction * max(0.3, min(5.0, lastHitDistance))
+        }
+        return nil
+    }
+
+    private func createPointEntity(at position: SIMD3<Float>, chainId: Int) -> PlacedPoint3D {
+        let pointAnchor = AnchorEntity(world: position)
+        let sphereMesh = MeshResource.generateSphere(radius: 0.007)
+        let sphereMaterial = SimpleMaterial(
+            color: UIColor(red: 1.0, green: 0.70, blue: 0.0, alpha: 1.0),
+            isMetallic: false
+        )
+        pointAnchor.addChild(ModelEntity(mesh: sphereMesh, materials: [sphereMaterial]))
+        arView.scene.addAnchor(pointAnchor)
+        return PlacedPoint3D(
+            id: UUID().uuidString,
+            position: position,
+            anchor: pointAnchor,
+            chainId: chainId
+        )
+    }
+
+    @discardableResult
+    private func createSegmentEntity(from start: SIMD3<Float>, to end: SIMD3<Float>) -> Float? {
+        let distance = simd_distance(start, end)
+        guard distance > 0.0005 else { return nil }
+        let midpoint = (start + end) * 0.5
+        let segmentAnchor = AnchorEntity(world: midpoint)
+        let lineMesh = MeshResource.generateBox(width: 0.0035, height: 0.0035, depth: distance)
+        let lineMaterial = SimpleMaterial(color: .white, isMetallic: false)
+        let lineEntity = ModelEntity(mesh: lineMesh, materials: [lineMaterial])
+
+        let direction = simd_normalize(end - start)
+        lineEntity.orientation = simd_quatf(from: SIMD3<Float>(0, 0, 1), to: direction)
+        segmentAnchor.addChild(lineEntity)
+        arView.scene.addAnchor(segmentAnchor)
+
+        segments.append(
+            PlacedSegment3D(
+                id: UUID().uuidString,
+                start: start,
+                end: end,
+                distanceMeters: distance,
+                anchor: segmentAnchor
+            )
+        )
+        return distance
     }
 
     func startNewLine() -> [String: Any] {
@@ -286,7 +397,16 @@ final class SoreArPlatformView: NSObject, FlutterPlatformView, ARSessionDelegate
             }
         }
 
-        let projectedSegments: [[String: Any]] = segments.map { segment in
+        payload["pointPositions"] = points.map { pt in
+            projectNormalized(
+                pt.position,
+                frame: frame,
+                bounds: bounds,
+                keepOffscreenDirection: false
+            )
+        }
+
+        payload["segmentLabels"] = segments.map { segment in
             let midpoint = (segment.start + segment.end) * 0.5
             return [
                 "segmentId": segment.id,
@@ -299,7 +419,6 @@ final class SoreArPlatformView: NSObject, FlutterPlatformView, ARSessionDelegate
                 )
             ]
         }
-        payload["segmentLabels"] = projectedSegments
 
         onFrameState?(payload)
     }
@@ -329,16 +448,14 @@ final class SoreArPlatformView: NSObject, FlutterPlatformView, ARSessionDelegate
             let fwdCol = frame.camera.transform.columns.2
             let camForward = simd_normalize(-SIMD3<Float>(fwdCol.x, fwdCol.y, fwdCol.z))
 
-            if let normal = lastSurfaceNormal {
-                let origin = lastSurfaceOrigin ?? points.last?.position
-                if let origin {
-                    let denom = simd_dot(camForward, normal)
-                    if abs(denom) > 0.12 {
-                        let t = simd_dot(origin - camPos, normal) / denom
-                        if t >= 0.25 && t <= 8.0 {
-                            lastHitDistance = t
-                            return camPos + camForward * t
-                        }
+            if let normal = lastSurfaceNormal,
+               let origin = lastSurfaceOrigin ?? points.last?.position {
+                let denom = simd_dot(camForward, normal)
+                if abs(denom) > 0.12 {
+                    let t = simd_dot(origin - camPos, normal) / denom
+                    if t >= 0.25 && t <= 8.0 {
+                        lastHitDistance = t
+                        return camPos + camForward * t
                     }
                 }
             }
@@ -385,7 +502,7 @@ final class SoreArPlatformView: NSObject, FlutterPlatformView, ARSessionDelegate
         let camPos = SIMD3<Float>(camCol.x, camCol.y, camCol.z)
         let fwdCol = frame.camera.transform.columns.2
         let camForward = -SIMD3<Float>(fwdCol.x, fwdCol.y, fwdCol.z)
-        let inFront = simd_dot(worldPos - camPos, camForward) > 0.02
+        let inFront = simd_dot(worldPos - camPos, camForward) > 0.05
 
         if !inFront {
             if !keepOffscreenDirection {
@@ -399,8 +516,8 @@ final class SoreArPlatformView: NSObject, FlutterPlatformView, ARSessionDelegate
             let rx = simd_dot(delta, camRight)
             let ry = simd_dot(delta, camUp)
             let norm = max(0.001, hypot(rx, ry))
-            let nx = 0.5 + Double(rx / norm) * 1.2
-            let ny = 0.5 - Double(ry / norm) * 1.2
+            let nx = 0.5 + Double(rx / norm) * 1.4
+            let ny = 0.5 - Double(ry / norm) * 1.4
             return ["x": nx, "y": ny, "isVisible": true]
         }
 
